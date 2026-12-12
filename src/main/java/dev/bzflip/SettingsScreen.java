@@ -29,7 +29,7 @@ public final class SettingsScreen extends Screen {
         int right = this.width / 2 + 6;
         int top = 34;
 
-        addRenderableWidget(new StringWidget(this.width / 2 - 100, 12, 200, 14, this.title, this.font).alignCenter());
+        addRenderableWidget(new StringWidget(this.width / 2 - 100, 12, 200, 14, this.title, this.font));
 
         int y = top;
         num(left, y, "Flips at once", () -> c.maxConcurrentFlips, v -> c.maxConcurrentFlips = (int) v, 1, 1, 1, 6, "%.0f"); y += ROW;
@@ -64,7 +64,7 @@ public final class SettingsScreen extends Screen {
 
     private void num(int x, int y, String label, DoubleSupplier get, DoubleConsumer set,
                      double small, double big, double min, double max, String fmt) {
-        StringWidget text = new StringWidget(x + BTN * 2, y, LABEL_W, 20, Component.empty(), this.font).alignCenter();
+        StringWidget text = new StringWidget(x + BTN * 2, y, LABEL_W, 20, Component.empty(), this.font);
         Runnable refresh = () -> text.setMessage(Component.literal(label + ": " + String.format(Locale.ROOT, fmt, get.getAsDouble())));
         refresh.run();
         addRenderableWidget(text);
@@ -95,6 +95,6 @@ public final class SettingsScreen extends Screen {
     @Override
     public void onClose() {
         Config.save();
-        Minecraft.getInstance().setScreen(parent);
+        McCompat.setScreen(Minecraft.getInstance(), parent);
     }
 }

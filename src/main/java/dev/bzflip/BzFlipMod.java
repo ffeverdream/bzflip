@@ -3,7 +3,7 @@ package dev.bzflip;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
@@ -32,15 +32,15 @@ public final class BzFlipMod implements ClientModInitializer {
         Config.load();
 
         KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(ID, "main"));
-        toggleKey = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.bzflip.toggle", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_B, category));
-        settingsKey = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.bzflip.settings", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_M, category));
-        dumpKey = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.bzflip.dump", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, category));
+        toggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.bzflip.toggle", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_B, category));
+        settingsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.bzflip.settings", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_M, category));
+        dumpKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.bzflip.dump", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, category));
 
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             // B / M while no screen is open
             while (toggleKey.consumeClick()) toggle(mc);
             while (settingsKey.consumeClick()) {
-                if (mc.screen == null) mc.setScreen(new SettingsScreen(null));
+                if (McCompat.screen(mc) == null) McCompat.setScreen(mc, new SettingsScreen(null));
             }
             ENGINE.tick(mc);
         });

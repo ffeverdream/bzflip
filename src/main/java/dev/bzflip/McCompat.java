@@ -8,7 +8,7 @@ import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.inventory.AbstractContainerMenu;
-import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ItemLore;
@@ -55,11 +55,20 @@ public final class McCompat {
     }
 
     public static void msg(Minecraft mc, String text, boolean actionBar) {
-        if (mc.player != null) mc.player.displayClientMessage(Component.literal(text), actionBar);
+        if (mc.player != null) mc.player.sendSystemMessage(Component.literal(text));
+    }
+
+    /** 26.2 moved the current screen from Minecraft to Minecraft.gui */
+    public static Screen screen(Minecraft mc) {
+        return mc.gui.screen();
+    }
+
+    public static void setScreen(Minecraft mc, Screen s) {
+        mc.gui.setScreen(s);
     }
 
     public static AbstractContainerScreen<?> container(Minecraft mc) {
-        Screen s = mc.screen;
+        Screen s = screen(mc);
         return s instanceof AbstractContainerScreen<?> cs ? cs : null;
     }
 
@@ -90,19 +99,19 @@ public final class McCompat {
     }
 
     public static void click(Minecraft mc, AbstractContainerScreen<?> cs, Slot slot) {
-        mc.gameMode.handleInventoryMouseClick(cs.getMenu().containerId, slot.index, 0, ClickType.PICKUP, mc.player);
+        mc.gameMode.handleContainerInput(cs.getMenu().containerId, slot.index, 0, ContainerInput.PICKUP, mc.player);
     }
 
     /** Fill the first line of the open sign editor and close it (the screen's removed() sends the update packet). */
     public static boolean submitSign(Minecraft mc, String text) {
         try {
-            Screen s = mc.screen;
+            Screen s = screen(mc);
             if (!(s instanceof AbstractSignEditScreen)) return false;
             Field f = AbstractSignEditScreen.class.getDeclaredField("messages");
             f.setAccessible(true);
             String[] messages = (String[]) f.get(s);
             messages[0] = text;
-            mc.setScreen(null);
+            setScreen(mc, null);
             return true;
         } catch (Throwable t) {
             BzFlipMod.LOGGER.error("Could not fill sign", t);
@@ -117,7 +126,7 @@ public final class McCompat {
     }
 
     public static void closeScreen(Minecraft mc) {
-        if (mc.screen != null) mc.setScreen(null);
+        if (screen(mc) != null) setScreen(mc, null);
     }
 
     /** Human-readable dump of the open container, for fixing GUI labels. */

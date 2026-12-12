@@ -192,7 +192,7 @@ public final class FlipEngine {
         }
         if (now < nextActionAt) return;
 
-        if (now - lastStatusAt > 60_000) {
+        if (now - lastStatusAt > 300_000) {
             lastStatusAt = now;
             McCompat.msg(mc, "§b[BzFlip] §f" + orders.size() + " order(s) | ~" + fmt(estProfit) + " coins | " + completedFlips + " flips", true);
         }
@@ -456,7 +456,7 @@ public final class FlipEngine {
         long seenAt = -1;
         SignStep(String label, Supplier<String> text) { super(label, 10_000); this.text = text; }
         Res tick(Minecraft mc, long now) {
-            if (!McCompat.isSignScreen(mc.screen)) return Res.WAIT;
+            if (!McCompat.isSignScreen(McCompat.screen(mc))) return Res.WAIT;
             if (seenAt < 0) { seenAt = now; return Res.WAIT; }
             if (now - seenAt < 300 + Humanizer.nextInt(250)) return Res.WAIT;
             return McCompat.submitSign(mc, text.get()) ? Res.DONE : Res.FAIL;
