@@ -1,0 +1,100 @@
+package dev.bzflip;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.StringWidget;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+import java.util.Locale;
+import java.util.function.DoubleConsumer;
+import java.util.function.DoubleSupplier;
+
+/** Settings menu (opens with M). Rows are  [<<] [-]  label: value  [+] [>>]. */
+public final class SettingsScreen extends Screen {
+    private static final int BTN = 14, LABEL_W = 122, ROW = 22;
+
+    private final Screen parent;
+
+    public SettingsScreen(Screen parent) {
+        super(Component.literal("BzFlip Settings"));
+        this.parent = parent;
+    }
+
+    @Override
+    protected void init() {
+        Config c = Config.get();
+        int rowW = BTN * 4 + LABEL_W;
+        int left = this.width / 2 - rowW - 6;
+        int right = this.width / 2 + 6;
+        int top = 34;
+
+        addRenderableWidget(new StringWidget(this.width / 2 - 100, 12, 200, 14, this.title, this.font).alignCenter());
+
+        int y = top;
+        num(left, y, "Flips at once", () -> c.maxConcurrentFlips, v -> c.maxConcurrentFlips = (int) v, 1, 1, 1, 6, "%.0f"); y += ROW;
+        num(left, y, "Max coins/order (k)", () -> c.maxCoinsPerOrder / 1000, v -> c.maxCoinsPerOrder = v * 1000, 50, 500, 10, 2_000_000, "%.0f"); y += ROW;
+        num(left, y, "Min margin %", () -> c.minMarginPct, v -> c.minMarginPct = v, 0.5, 2, 0.5, 50, "%.1f"); y += ROW;
+        num(left, y, "Max margin %", () -> c.maxMarginPct, v -> c.maxMarginPct = v, 1, 5, 2, 100, "%.0f"); y += ROW;
+        num(left, y, "Min weekly vol (k)", () -> c.minWeeklyVolume / 1000.0, v -> c.minWeeklyVolume = (long) (v * 1000), 50, 500, 0, 500_000, "%.0f"); y += ROW;
+        num(left, y, "Min profit/flip (k)", () -> c.minTotalProfit / 1000, v -> c.minTotalProfit = v * 1000, 5, 25, 0, 50_000, "%.0f"); y += ROW;
+        num(left, y, "Manip. strictness", () -> c.manipulationSensitivity, v -> c.manipulationSensitivity = (int) v, 1, 1, 1, 5, "%.0f"); y += ROW;
+        num(left, y, "Bazaar tax %", () -> c.taxPct, v -> c.taxPct = v, 0.125, 0.5, 0, 5, "%.3f");
+
+        y = top;
+        num(right, y, "Action delay ms", () -> c.baseDelayMs, v -> c.baseDelayMs = (int) v, 50, 250, 250, 5000, "%.0f"); y += ROW;
+        num(right, y, "Delay jitter %", () -> c.jitterPct, v -> c.jitterPct = (int) v, 5, 20, 0, 100, "%.0f"); y += ROW;
+        num(right, y, "Buy timeout min", () -> c.buyTimeoutMin, v -> c.buyTimeoutMin = (int) v, 1, 5, 1, 240, "%.0f"); y += ROW;
+        num(right, y, "Sell timeout min", () -> c.sellTimeoutMin, v -> c.sellTimeoutMin = (int) v, 1, 5, 1, 600, "%.0f"); y += ROW;
+        num(right, y, "Session min (0=inf)", () -> c.sessionMinutes, v -> c.sessionMinutes = (int) v, 10, 60, 0, 1440, "%.0f"); y += ROW;
+        num(right, y, "Break every min", () -> c.breakEveryMin, v -> c.breakEveryMin = (int) v, 5, 15, 0, 600, "%.0f"); y += ROW;
+        num(right, y, "Break length min", () -> c.breakLengthMin, v -> c.breakLengthMin = (int) v, 1, 5, 1, 60, "%.0f"); y += ROW;
+        num(right, y, "Warm-up sec", () -> c.warmupSeconds, v -> c.warmupSeconds = (int) v, 30, 120, 0, 3600, "%.0f");
+
+        int by = top + ROW * 8 + 4;
+        int bw = rowW;
+        toggle(left, by, bw, "Stop if I leave SkyBlock", () -> c.stopOnLeaveSkyblock, v -> c.stopOnLeaveSkyblock = v);
+        toggle(right, by, bw, "Stop on suspicious chat", () -> c.stopOnSuspiciousChat, v -> c.stopOnSuspiciousChat = v);
+        by += ROW;
+        toggle(left, by, bw, "Check orders by polling", () -> c.pollClaims, v -> c.pollClaims = v);
+
+        addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose())
+                .bounds(this.width / 2 - 60, by + ROW + 4, 120, 20).build());
+    }
+
+    private void num(int x, int y, String label, DoubleSupplier get, DoubleConsumer set,
+                     double small, double big, double min, double max, String fmt) {
+        StringWidget text = new StringWidget(x + BTN * 2, y, LABEL_W, 20, Component.empty(), this.font).alignCenter();
+        Runnable refresh = () -> text.setMessage(Component.literal(label + ": " + String.format(Locale.ROOT, fmt, get.getAsDouble())));
+        refresh.run();
+        addRenderableWidget(text);
+        step(x, y, "<<", -big, get, set, min, max, refresh);
+        step(x + BTN, y, "-", -small, get, set, min, max, refresh);
+        step(x + BTN * 2 + LABEL_W, y, "+", small, get, set, min, max, refresh);
+        step(x + BTN * 3 + LABEL_W, y, ">>", big, get, set, min, max, refresh);
+    }
+
+    private void step(int x, int y, String label, double delta, DoubleSupplier get, DoubleConsumer set,
+                      double min, double max, Runnable refresh) {
+        addRenderableWidget(Button.builder(Component.literal(label), b -> {
+            double v = Math.max(min, Math.min(max, get.getAsDouble() + delta));
+            set.accept(Math.round(v * 1000.0) / 1000.0);
+            Config.get().sanitize();
+            refresh.run();
+        }).bounds(x, y, BTN, 20).build());
+    }
+
+    private void toggle(int x, int y, int w, String label, java.util.function.BooleanSupplier get,
+                        java.util.function.Consumer<Boolean> set) {
+        addRenderableWidget(Button.builder(Component.literal(label + ": " + (get.getAsBoolean() ? "ON" : "OFF")), b -> {
+            set.accept(!get.getAsBoolean());
+            b.setMessage(Component.literal(label + ": " + (get.getAsBoolean() ? "ON" : "OFF")));
+        }).bounds(x, y, w, 20).build());
+    }
+
+    @Override
+    public void onClose() {
+        Config.save();
+        Minecraft.getInstance().setScreen(parent);
+    }
+}

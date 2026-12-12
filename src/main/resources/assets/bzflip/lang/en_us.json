@@ -1,0 +1,6 @@
+{
+  "key.bzflip.toggle": "Start / Stop Bazaar Flipper",
+  "key.bzflip.settings": "Open Settings",
+  "key.bzflip.dump": "Dump Open Menu (debug)",
+  "key.category.bzflip.main": "Bazaar Flipper"
+}
