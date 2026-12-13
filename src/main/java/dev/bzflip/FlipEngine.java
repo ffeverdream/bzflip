@@ -39,6 +39,9 @@ public final class FlipEngine {
         final double buyPrice;
         int relists;
         boolean outbid;
+        boolean needsVerify;
+        int sellFails;
+        long retryAt;
         double sellPrice;
         Phase phase = Phase.BUY_PLACED;
         long phaseAt = System.currentTimeMillis();
@@ -250,7 +253,10 @@ public final class FlipEngine {
         Config c = Config.get();
         for (Order o : orders) if (o.phase == Phase.SELL_FILLED) return claimTask(o, false);
         for (Order o : orders) if (o.phase == Phase.BUY_FILLED) return claimTask(o, false);
-        for (Order o : orders) if (o.phase == Phase.HELD) return sellTask(o);
+        for (Order o : orders) {
+            if (o.phase != Phase.HELD || now < o.retryAt) continue;
+            return o.needsVerify ? verifyTask(o) : sellTask(o);
+        }
         if (c.outbidRelist) {
             Snapshot sn = snapshot;
             if (sn != null && now - sn.fetchedAt() < 150_000) {
@@ -361,7 +367,7 @@ public final class FlipEngine {
         t.steps.add(new ClickStep("confirm", null, (n, l) -> has(n, CONFIRM_SELL), Missing.SKIP));
         t.steps.add(new ChatStep("offer confirmation", Pattern.compile("(?i)sell offer setup"), 7000));
         t.onSuccess = tk -> { o.sellPrice = sellPrice; o.set(Phase.SELL_PLACED); };
-        t.onFail = lbl -> { o.phaseAt = System.currentTimeMillis() - 1; };
+        t.onFail = lbl -> { o.needsVerify = true; o.retryAt = System.currentTimeMillis() + 4000; };
         return t;
     }
 
@@ -396,6 +402,36 @@ public final class FlipEngine {
         };
         t.onFail = lbl -> {};
         return t;
+    }
+
+    /** Opens Manage Orders (no clicking) and checks whether a "SELL <item>" order already exists. */
+    private Task verifyTask(Order o) {
+        Config c = Config.get();
+        Task t = new Task("check listing of " + o.name);
+        t.steps.add(new CmdStep("open bazaar", "bz"));
+        t.steps.add(new ClickStep("manage orders", null, (n, l) -> has(n, c.lblManageOrders), Missing.FAIL));
+        t.steps.add(new FindStep("find sell offer", (n, l) -> n.equals("sell " + norm(o.name))));
+        t.onSuccess = tk -> {
+            Minecraft mc = Minecraft.getInstance();
+            o.needsVerify = false;
+            if (tk.found) {
+                o.set(Phase.SELL_PLACED);
+                o.sellFails = 0;
+                McCompat.msg(mc, "§b[BzFlip] §7" + o.name + " was already listed - tracking it again.", false);
+            } else {
+                registerSellFailure(mc, o);
+            }
+        };
+        t.onFail = lbl -> { o.needsVerify = false; registerSellFailure(Minecraft.getInstance(), o); };
+        return t;
+    }
+
+    private void registerSellFailure(Minecraft mc, Order o) {
+        o.sellFails++;
+        o.retryAt = System.currentTimeMillis() + 15_000L * o.sellFails;
+        if (o.sellFails >= 3) {
+            stop(mc, "could not list " + o.name + " after 3 tries - press K on the failing menu and send me the dump.");
+        }
     }
 
     private Task cancelTask(Order o) {
@@ -444,6 +480,7 @@ public final class FlipEngine {
         Consumer<Task> onSuccess = t -> {};
         Consumer<String> onFail = s -> {};
         boolean noMatch;
+        boolean found;
         final long createdAt = System.currentTimeMillis();
         Task(String name) { this.name = name; }
     }
@@ -506,6 +543,25 @@ public final class FlipEngine {
                     McCompat.click(mc, cs, sl);
                     return Res.DONE;
                 }
+            }
+            return Res.WAIT;
+        }
+    }
+
+    final class FindStep extends Step {
+        final BiPredicate<String, String> match;
+        long seenAt = -1;
+        FindStep(String label, BiPredicate<String, String> match) { super(label, 6_000); this.match = match; }
+        @Override Res onTimeout(Minecraft mc, long now) { return Res.DONE; } // not found = fine, task decides
+        Res tick(Minecraft mc, long now) {
+            AbstractContainerScreen<?> cs = McCompat.container(mc);
+            if (cs == null || cs.getMenu().containerId == lastClickedContainer) return Res.WAIT;
+            if (seenAt < 0) { seenAt = now; return Res.WAIT; }
+            if (now - seenAt < 600) return Res.WAIT;
+            for (Slot sl : McCompat.topSlots(cs)) {
+                ItemStack st = sl.getItem();
+                if (st.isEmpty()) continue;
+                if (match.test(McCompat.itemName(st).toLowerCase(Locale.ROOT), "")) { current.found = true; return Res.DONE; }
             }
             return Res.WAIT;
         }
