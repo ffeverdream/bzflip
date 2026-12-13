@@ -59,6 +59,11 @@ public final class SettingsScreen extends Screen {
         by += ROW;
         toggle(left, by, bw, "Check orders by polling", () -> c.pollClaims, v -> c.pollClaims = v);
         toggle(right, by, bw, "Relist outbid orders", () -> c.outbidRelist, v -> c.outbidRelist = v);
+        by += ROW;
+        toggle(left, by, bw, "Size orders from purse", () -> c.sizeFromPurse, v -> c.sizeFromPurse = v);
+        toggle(right, by, bw, "Show profit HUD", () -> c.showHud, v -> c.showHud = v);
+        by += ROW;
+        num(left, by, "Purse use %", () -> c.purseUsePct, v -> c.purseUsePct = (int) v, 5, 20, 5, 95, "%.0f");
 
         addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose())
                 .bounds(this.width / 2 - 60, by + ROW + 4, 120, 20).build());

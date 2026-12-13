@@ -38,6 +38,8 @@ public final class FlipEngine {
         int amount;
         final double buyPrice;
         int relists;
+        double estPerHour;
+        final long createdAt = System.currentTimeMillis();
         boolean outbid;
         boolean needsVerify;
         int sellFails;
@@ -60,6 +62,10 @@ public final class FlipEngine {
 
     private final BazaarApi api = new BazaarApi();
     private final MarketAnalyzer analyzer = new MarketAnalyzer();
+    private final Learner learner = new Learner();
+    private final SessionStats session = new SessionStats();
+    { analyzer.learner = learner; }
+    private boolean purseWarned;
     private final AtomicBoolean fetching = new AtomicBoolean(false);
     private final AtomicBoolean fetchingNames = new AtomicBoolean(false);
     private volatile Snapshot snapshot;
@@ -84,6 +90,7 @@ public final class FlipEngine {
     private double estProfit;
 
     public boolean isRunning() { return running; }
+    public SessionStats session() { return session; }
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -93,6 +100,7 @@ public final class FlipEngine {
         if (!McCompat.onHypixel(mc)) { McCompat.msg(mc, "§b[BzFlip] §cNot connected to Hypixel.", false); return; }
         long now = System.currentTimeMillis();
         running = true;
+        session.start(now);
         current = null;
         failStreak = 0;
         lastClickedContainer = -1;
@@ -110,6 +118,7 @@ public final class FlipEngine {
     public void stop(Minecraft mc, String why) {
         if (!running) return;
         running = false;
+        session.stop(System.currentTimeMillis());
         current = null;
         if (mc != null && mc.player != null) {
             McCompat.closeScreen(mc);
@@ -119,6 +128,7 @@ public final class FlipEngine {
     }
 
     public void onDisconnect() {
+        if (running) session.stop(System.currentTimeMillis());
         running = false;
         current = null;
     }
@@ -198,6 +208,7 @@ public final class FlipEngine {
         if (current == null && now >= nextBreakAt) {
             long len = Humanizer.around(c.breakLengthMin * 60_000L, 0.3);
             pausedUntil = now + len;
+            session.addPause(len);
             nextBreakAt = pausedUntil + Humanizer.around(c.breakEveryMin * 60_000L, 0.25);
             McCompat.msg(mc, "§b[BzFlip] §7Taking a " + (len / 60_000) + "m break.", false);
             return;
@@ -291,11 +302,11 @@ public final class FlipEngine {
                 boolean open = false;
                 for (Order oo : orders) if (oo.id.equals(rid)) open = true;
                 if (open) continue;
-                Candidate rc = analyzer.pickOne(snap, c, rid, this::nameOf, McCompat.freeInventorySlots(mc));
+                Candidate rc = analyzer.pickOne(snap, c, rid, this::nameOf, McCompat.freeInventorySlots(mc), budget(mc));
                 if (rc == null) { relistCounts.remove(rid); continue; }
                 return buyTask(rc);
             }
-            List<Candidate> picks = analyzer.pick(snap, c, exclude, this::nameOf, McCompat.freeInventorySlots(mc), 1);
+            List<Candidate> picks = analyzer.pick(snap, c, exclude, this::nameOf, McCompat.freeInventorySlots(mc), budget(mc), 1);
             if (!picks.isEmpty()) return buyTask(picks.get(0));
         }
         return null;
@@ -307,12 +318,28 @@ public final class FlipEngine {
         if (p == null) return false;
         if (o.phase == Phase.BUY_PLACED) {
             if (p.bid.isEmpty() || p.bid.get(0).price() <= o.buyPrice + 0.05) return false;
-            return analyzer.pickOne(sn, c, o.id, this::nameOf, McCompat.freeInventorySlots(mc)) != null;
+            return analyzer.pickOne(sn, c, o.id, this::nameOf, McCompat.freeInventorySlots(mc), budget(mc)) != null;
         }
         if (p.ask.isEmpty() || p.ask.get(0).price() >= o.sellPrice - 0.05) return false;
         double fresh = MarketAnalyzer.round1(p.ask.get(0).price() - c.undercut);
         double floor = MarketAnalyzer.round1(o.buyPrice / (1 - c.taxPct / 100.0) + 0.1);
         return fresh >= floor; // never chase the price below break-even
+    }
+
+    /** Coins to spend on one buy order: a fixed amount, or a share of the purse split over the free flip slots. */
+    private double budget(Minecraft mc) {
+        Config c = Config.get();
+        if (!c.sizeFromPurse) return c.maxCoinsPerOrder;
+        double purse = McCompat.purse(mc);
+        if (purse <= 0) {
+            if (!purseWarned) {
+                purseWarned = true;
+                McCompat.msg(mc, "§b[BzFlip] §eCould not read your purse from the scoreboard - using the fixed coin amount instead.", false);
+            }
+            return c.maxCoinsPerOrder;
+        }
+        int slots = Math.max(1, c.maxConcurrentFlips - orders.size());
+        return Math.max(10_000, Math.min(2_000_000_000.0, purse * c.purseUsePct / 100.0 / slots));
     }
 
     private String nameOf(String id) {
@@ -339,6 +366,7 @@ public final class FlipEngine {
         t.onSuccess = tk -> {
             Order no = new Order(cd.id(), cd.name(), cd.size(), cd.buyPrice(), cd.sellPrice());
             no.relists = relistCounts.getOrDefault(cd.id(), 0);
+            no.estPerHour = cd.profitPerHour();
             relistCounts.remove(cd.id());
             orders.add(no);
             McCompat.msg(Minecraft.getInstance(), "§b[BzFlip] §7Buy " + cd.size() + "x " + cd.name() + " @ " + price(cd.buyPrice())
@@ -396,6 +424,10 @@ public final class FlipEngine {
                 double profit = (o.sellPrice * (1 - c.taxPct / 100.0) - o.buyPrice) * o.amount;
                 estProfit += profit;
                 completedFlips++;
+                session.recordFlip(profit);
+                long doneAt = System.currentTimeMillis();
+                double hrs = Math.max(0.02, (doneAt - o.createdAt) / 3_600_000.0);
+                learner.record(o.id, profit, profit / hrs, o.estPerHour, doneAt);
                 orders.remove(o);
                 McCompat.msg(Minecraft.getInstance(), "§b[BzFlip] §aFlipped " + o.amount + "x " + o.name + " ~+" + fmt(profit) + " coins", false);
             }
@@ -606,7 +638,7 @@ public final class FlipEngine {
         return String.format(Locale.ROOT, "%.1f", v);
     }
 
-    static String fmt(double v) {
+    public static String fmt(double v) {
         double a = Math.abs(v);
         if (a >= 1_000_000) return String.format(Locale.ROOT, "%.2fM", v / 1_000_000);
         if (a >= 1_000) return String.format(Locale.ROOT, "%.1fk", v / 1_000);

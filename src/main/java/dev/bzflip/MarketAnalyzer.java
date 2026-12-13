@@ -29,13 +29,15 @@ import java.util.function.Function;
  */
 public final class MarketAnalyzer {
     public record Candidate(String id, String name, double buyPrice, double sellPrice, double netPerUnit,
-                            double marginPct, int size, double profitPerHour) {}
+                            double marginPct, int size, double profitPerHour, double score) {}
 
     private record Sample(long t, double bid, double ask, double spread) {}
 
     private static final long HISTORY_MS = 2L * 60 * 60 * 1000;
     private final Map<String, Deque<Sample>> history = new HashMap<>();
     private long firstSnapshotAt = -1;
+    /** set by the engine; adjusts ranking from real results */
+    public volatile Learner learner;
 
     public synchronized void record(Snapshot s) {
         long now = s.fetchedAt();
@@ -57,7 +59,7 @@ public final class MarketAnalyzer {
 
     /** Best flips right now, most profitable first. */
     public synchronized List<Candidate> pick(Snapshot s, Config c, Set<String> exclude,
-                                             Function<String, String> nameOf, int freeInvSlots, int limit) {
+                                             Function<String, String> nameOf, int freeInvSlots, double budget, int limit) {
         List<Candidate> out = new ArrayList<>();
         long now = s.fetchedAt();
         if (!warmedUp(now, c.warmupSeconds)) return out;
@@ -66,20 +68,22 @@ public final class MarketAnalyzer {
             String name = nameOf.apply(p.id);
             if (name == null) continue;
             if (manipulationReason(p, c, now) != null) continue;
-            Candidate cand = evaluate(p, name, c, freeInvSlots);
+            if (learner != null && learner.benched(p.id, now)) continue;
+            Candidate cand = evaluate(p, name, c, freeInvSlots, budget);
             if (cand != null) out.add(cand);
         }
-        out.sort(Comparator.comparingDouble(Candidate::profitPerHour).reversed());
+        out.sort(Comparator.comparingDouble(Candidate::score).reversed());
         return out.size() > limit ? new ArrayList<>(out.subList(0, limit)) : out;
     }
 
     /** Fresh evaluation of one specific product (used for relisting). null = not worth (re)buying right now. */
-    public synchronized Candidate pickOne(Snapshot s, Config c, String id, Function<String, String> nameOf, int freeInvSlots) {
+    public synchronized Candidate pickOne(Snapshot s, Config c, String id, Function<String, String> nameOf, int freeInvSlots, double budget) {
         Product p = s.products().get(id);
         String name = nameOf.apply(id);
         if (p == null || name == null || blocked(id, c)) return null;
         if (manipulationReason(p, c, s.fetchedAt()) != null) return null;
-        return evaluate(p, name, c, freeInvSlots);
+        if (learner != null && learner.benched(id, s.fetchedAt())) return null;
+        return evaluate(p, name, c, freeInvSlots, budget);
     }
 
     private static boolean blocked(String id, Config c) {
@@ -89,7 +93,7 @@ public final class MarketAnalyzer {
         return false;
     }
 
-    private Candidate evaluate(Product p, String name, Config c, int freeInvSlots) {
+    private Candidate evaluate(Product p, String name, Config c, int freeInvSlots, double budget) {
         double bid0 = p.bid.get(0).price(), ask0 = p.ask.get(0).price();
         double buy = round1(bid0 + c.undercut);
         double sell = round1(ask0 - c.undercut);
@@ -102,16 +106,77 @@ public final class MarketAnalyzer {
         double sellFlow = p.buyMovingWeek / 10080.0;   // units/min that can fill our sell offer
         double share = 0.35;                           // assume we win ~35% of the flow
         int byRate = (int) Math.max(1, Math.floor(Math.min(buyFlow, sellFlow) * c.targetFillMinutes * share));
-        int byBudget = (int) Math.min(Integer.MAX_VALUE, Math.floor(c.maxCoinsPerOrder / buy));
+        int byBudget = (int) Math.min(Integer.MAX_VALUE, Math.floor(budget / buy));
         int byInv = Math.max(0, freeInvSlots - 3) * 64;
         int size = Math.min(Math.min(byRate, byBudget), Math.min(byInv, 71_680));
-        if (size < 1 || size * net < c.minTotalProfit) return null;
+        if (size < 1) return null;
 
         double buyFill = size / Math.max(0.01, buyFlow * share);
         double sellFill = size / Math.max(0.01, sellFlow * share);
         double cycleMin = buyFill + sellFill + 3.0;
-        double perHour = net * size / cycleMin * 60.0;
-        return new Candidate(p.id, name, buy, sell, net, margin, size, perHour);
+
+        // 1) price drift: if the price is sliding, we lose on the goods while we hold them
+        double drift = trendPctPerHour(p.id);                       // % per hour, negative = falling
+        double driftLoss = drift < 0 ? buy * (-drift / 100.0) * ((sellFill + 2.0) / 60.0) : 0;
+        double adjNet = net - driftLoss;
+        if (adjNet * size < c.minTotalProfit) return null;
+        double perHour = adjNet * size / cycleMin * 60.0;
+
+        // 2) competition: big walls of orders right at the top mean slow fills and constant outbids
+        double wallBuy = depthWithin(p.bid, 0.005);
+        double wallSell = depthWithin(p.ask, 0.005);
+        double comp = (wallBuy / Math.max(1.0, buyFlow * c.targetFillMinutes)
+                + wallSell / Math.max(1.0, sellFlow * c.targetFillMinutes)) / 2.0;
+        double compFactor = 1.0 / (1.0 + 0.35 * Math.min(comp, 6.0));
+
+        // 3) spread stability: a spread that jumps around is not a reliable margin
+        double stab = 1.0 / (1.0 + Math.min(spreadCv(p.id), 2.0));
+
+        // 4) what this item has really earned for us so far
+        double learned = learner == null ? 1.0 : learner.factor(p.id);
+
+        double score = perHour * compFactor * stab * learned;
+        return new Candidate(p.id, name, buy, sell, net, margin, size, perHour, score);
+    }
+
+    private static double depthWithin(List<Level> book, double tol) {
+        if (book.isEmpty()) return 0;
+        double top = book.get(0).price(), sum = 0;
+        for (Level l : book) {
+            if (Math.abs(l.price() - top) / top <= tol) sum += l.amount(); else break;
+        }
+        return sum;
+    }
+
+    /** Linear-regression slope of the mid price over the last hour, in percent per hour. 0 = unknown. */
+    private double trendPctPerHour(String id) {
+        Deque<Sample> q = history.get(id);
+        if (q == null || q.size() < 8) return 0;
+        long last = q.peekLast().t();
+        List<Sample> win = new ArrayList<>();
+        for (Sample s : q) if (last - s.t() <= 3_600_000L) win.add(s);
+        if (win.size() < 8 || last - win.get(0).t() < 600_000L) return 0;
+        double n = win.size(), sx = 0, sy = 0, sxx = 0, sxy = 0, t0 = win.get(0).t();
+        for (Sample s : win) {
+            double x = (s.t() - t0) / 3_600_000.0, y = (s.bid() + s.ask()) / 2.0;
+            sx += x; sy += y; sxx += x * x; sxy += x * y;
+        }
+        double den = n * sxx - sx * sx;
+        if (Math.abs(den) < 1e-9) return 0;
+        double slope = (n * sxy - sx * sy) / den, mean = sy / n;
+        return mean > 0 ? slope / mean * 100.0 : 0;
+    }
+
+    /** Coefficient of variation of the spread over recent history (0 = rock steady). */
+    private double spreadCv(String id) {
+        Deque<Sample> q = history.get(id);
+        if (q == null || q.size() < 8) return 0.3;
+        double sum = 0, sq = 0;
+        for (Sample s : q) { sum += s.spread(); sq += s.spread() * s.spread(); }
+        double n = q.size(), mean = sum / n;
+        if (mean <= 0) return 0.3;
+        double var = Math.max(0, sq / n - mean * mean);
+        return Math.sqrt(var) / mean;
     }
 
     /** null = looks organic. */

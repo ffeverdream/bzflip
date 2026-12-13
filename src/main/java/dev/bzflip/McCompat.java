@@ -16,6 +16,9 @@ import net.minecraft.world.scores.DisplaySlot;
 import net.minecraft.world.scores.Objective;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -133,6 +136,46 @@ public final class McCompat {
             if (!st.isEmpty() && itemName(st).equalsIgnoreCase(strip(name))) n += st.getCount();
         }
         return n;
+    }
+
+    private static final Pattern PURSE = Pattern.compile("(?i)(purse|piggy)\\s*:\\s*([\\d,\\.]+)");
+    private static boolean purseWarned;
+
+    /**
+     * Coins in the purse, read from the SkyBlock sidebar ("Purse: 1,234,567"). Reflection is used so a renamed
+     * scoreboard method degrades to "unknown" (-1) instead of breaking the whole build.
+     */
+    public static double purse(Minecraft mc) {
+        try {
+            var sb = mc.level.getScoreboard();
+            Objective o = sb.getDisplayObjective(DisplaySlot.SIDEBAR);
+            if (o == null) return -1;
+            Object entries = sb.getClass().getMethod("listPlayerScores", Objective.class).invoke(sb, o);
+            Method teamOf = sb.getClass().getMethod("getPlayersTeam", String.class);
+            Method owner = null, fmt = null;
+            for (Object e : (Iterable<?>) entries) {
+                if (owner == null) owner = e.getClass().getMethod("owner");
+                String name = (String) owner.invoke(e);
+                String line = name;
+                Object team = teamOf.invoke(sb, name);
+                if (team != null) {
+                    if (fmt == null) {
+                        for (Method m : team.getClass().getMethods()) {
+                            if (m.getName().equals("formatNameForTeam") && m.getParameterCount() == 2) fmt = m;
+                        }
+                    }
+                    if (fmt != null) line = ((Component) fmt.invoke(null, team, Component.literal(name))).getString();
+                }
+                Matcher m = PURSE.matcher(strip(line));
+                if (m.find()) return Double.parseDouble(m.group(2).replace(",", ""));
+            }
+        } catch (Throwable t) {
+            if (!purseWarned) {
+                purseWarned = true;
+                BzFlipMod.LOGGER.warn("Could not read the purse from the scoreboard", t);
+            }
+        }
+        return -1;
     }
 
     public static void closeScreen(Minecraft mc) {

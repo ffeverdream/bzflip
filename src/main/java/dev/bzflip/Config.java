@@ -48,6 +48,13 @@ public final class Config {
     public int outbidMinAgeSec = 90;
     public int maxRelistsPerOrder = 8;
 
+    // ---- sizing / learning / HUD ----
+    /** spend a share of the coins in the purse (split across free flip slots) instead of a fixed amount */
+    public boolean sizeFromPurse = false;
+    public int purseUsePct = 60;
+    public boolean learnFromResults = true;
+    public boolean showHud = true;
+
     // ---- session ----
     public int sessionMinutes = 150;
     public int breakEveryMin = 45;
@@ -112,6 +119,7 @@ public final class Config {
         baseDelayMs = clamp(baseDelayMs, 250, 5000);
         jitterPct = clamp(jitterPct, 0, 100);
         minCommandGapMs = clamp(minCommandGapMs, 1500, 30000);
+        purseUsePct = clamp(purseUsePct, 5, 95);
         outbidMinAgeSec = clamp(outbidMinAgeSec, 30, 3600);
         maxRelistsPerOrder = clamp(maxRelistsPerOrder, 0, 50);
         buyTimeoutMin = clamp(buyTimeoutMin, 1, 240);

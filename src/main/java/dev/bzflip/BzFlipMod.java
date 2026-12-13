@@ -6,6 +6,8 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents;
 import net.minecraft.client.KeyMapping;
@@ -35,6 +37,19 @@ public final class BzFlipMod implements ClientModInitializer {
         toggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.bzflip.toggle", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_B, category));
         settingsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.bzflip.settings", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_M, category));
         dumpKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.bzflip.dump", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, category));
+
+        // Profit tracker, top-left. Parameter types are inferred so only the method names matter.
+        HudElementRegistry.attachElementBefore(VanillaHudElements.CHAT, Identifier.fromNamespaceAndPath(ID, "profit_hud"),
+                (graphics, delta) -> {
+                    if (!Config.get().showHud || !ENGINE.session().hasData()) return;
+                    Minecraft mc = Minecraft.getInstance();
+                    java.util.List<String> lines = ENGINE.session().lines(System.currentTimeMillis());
+                    int w = 0;
+                    for (String l : lines) w = Math.max(w, mc.font.width(l));
+                    int x = 6, y = 6;
+                    graphics.fill(x - 3, y - 3, x + w + 3, y + lines.size() * 10 + 1, 0x90000000);
+                    for (int i = 0; i < lines.size(); i++) graphics.text(mc.font, lines.get(i), x, y + i * 10, 0xFFFFFFFF);
+                });
 
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             // B / M while no screen is open
