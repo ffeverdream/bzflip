@@ -125,6 +125,16 @@ public final class McCompat {
         return free;
     }
 
+    /** How many of an item (by display name) are in the main inventory. */
+    public static int countItem(Minecraft mc, String name) {
+        int n = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = mc.player.getInventory().getItem(i);
+            if (!st.isEmpty() && itemName(st).equalsIgnoreCase(strip(name))) n += st.getCount();
+        }
+        return n;
+    }
+
     public static void closeScreen(Minecraft mc) {
         if (screen(mc) != null) setScreen(mc, null);
     }

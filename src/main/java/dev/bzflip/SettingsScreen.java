@@ -2,6 +2,7 @@ package dev.bzflip;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
@@ -33,7 +34,7 @@ public final class SettingsScreen extends Screen {
 
         int y = top;
         num(left, y, "Flips at once", () -> c.maxConcurrentFlips, v -> c.maxConcurrentFlips = (int) v, 1, 1, 1, 6, "%.0f"); y += ROW;
-        num(left, y, "Max coins/order (k)", () -> c.maxCoinsPerOrder / 1000, v -> c.maxCoinsPerOrder = v * 1000, 50, 500, 10, 2_000_000, "%.0f"); y += ROW;
+        coinBox(left, y); y += ROW;
         num(left, y, "Min margin %", () -> c.minMarginPct, v -> c.minMarginPct = v, 0.5, 2, 0.5, 50, "%.1f"); y += ROW;
         num(left, y, "Max margin %", () -> c.maxMarginPct, v -> c.maxMarginPct = v, 1, 5, 2, 100, "%.0f"); y += ROW;
         num(left, y, "Min weekly vol (k)", () -> c.minWeeklyVolume / 1000.0, v -> c.minWeeklyVolume = (long) (v * 1000), 50, 500, 0, 500_000, "%.0f"); y += ROW;
@@ -57,9 +58,40 @@ public final class SettingsScreen extends Screen {
         toggle(right, by, bw, "Stop on suspicious chat", () -> c.stopOnSuspiciousChat, v -> c.stopOnSuspiciousChat = v);
         by += ROW;
         toggle(left, by, bw, "Check orders by polling", () -> c.pollClaims, v -> c.pollClaims = v);
+        toggle(right, by, bw, "Relist outbid orders", () -> c.outbidRelist, v -> c.outbidRelist = v);
 
         addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose())
                 .bounds(this.width / 2 - 60, by + ROW + 4, 120, 20).build());
+    }
+
+    /** Type an exact amount: 2500000, 2,500,000 or 2.5m / 800k / 1b. */
+    private void coinBox(int x, int y) {
+        Config c = Config.get();
+        int lw = 74;
+        addRenderableWidget(new StringWidget(x, y, lw, 20, Component.literal("Coins per flip:"), this.font));
+        EditBox box = new EditBox(this.font, x + lw + 2, y, BTN * 4 + LABEL_W - lw - 2, 20, Component.literal("Coins per flip"));
+        box.setMaxLength(18);
+        box.setFilter(s -> s.matches("[0-9.,kKmMbB]*"));
+        box.setValue(String.format(Locale.ROOT, "%.0f", c.maxCoinsPerOrder));
+        box.setResponder(s -> {
+            double v = parseCoins(s);
+            if (v > 0) c.maxCoinsPerOrder = v;
+        });
+        addRenderableWidget(box);
+    }
+
+    static double parseCoins(String raw) {
+        try {
+            String t = raw.replace(",", "").trim().toLowerCase(Locale.ROOT);
+            if (t.isEmpty()) return -1;
+            double mul = 1;
+            char last = t.charAt(t.length() - 1);
+            if (last == 'k') mul = 1e3; else if (last == 'm') mul = 1e6; else if (last == 'b') mul = 1e9;
+            if (mul != 1) t = t.substring(0, t.length() - 1);
+            return Double.parseDouble(t) * mul;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     private void num(int x, int y, String label, DoubleSupplier get, DoubleConsumer set,

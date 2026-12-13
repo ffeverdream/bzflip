@@ -1,5 +1,6 @@
 package dev.bzflip;
 
+import dev.bzflip.BazaarApi.Product;
 import dev.bzflip.BazaarApi.Snapshot;
 import dev.bzflip.MarketAnalyzer.Candidate;
 import net.minecraft.client.Minecraft;
@@ -34,8 +35,10 @@ public final class FlipEngine {
 
     static final class Order {
         final String id, name;
-        final int amount;
+        int amount;
         final double buyPrice;
+        int relists;
+        boolean outbid;
         double sellPrice;
         Phase phase = Phase.BUY_PLACED;
         long phaseAt = System.currentTimeMillis();
@@ -62,6 +65,11 @@ public final class FlipEngine {
 
     private final List<Order> orders = new ArrayList<>();
     private final Map<String, Long> idCooldown = new HashMap<>();
+    /** products whose buy order was outbid and should be re-placed -> number of relists so far */
+    private final Map<String, Integer> relistCounts = new HashMap<>();
+
+    static final String CONFIRM_BUY = "Buy Order";
+    static final String CONFIRM_SELL = "Sell Offer";
     private record ChatLine(long t, String text) {}
     private final Deque<ChatLine> chatLines = new ArrayDeque<>();
 
@@ -242,6 +250,18 @@ public final class FlipEngine {
         for (Order o : orders) if (o.phase == Phase.SELL_FILLED) return claimTask(o, false);
         for (Order o : orders) if (o.phase == Phase.BUY_FILLED) return claimTask(o, false);
         for (Order o : orders) if (o.phase == Phase.HELD) return sellTask(o);
+        if (c.outbidRelist) {
+            Snapshot sn = snapshot;
+            if (sn != null && now - sn.fetchedAt() < 150_000) {
+                for (Order o : orders) {
+                    if (o.phase != Phase.BUY_PLACED && o.phase != Phase.SELL_PLACED) continue;
+                    if (o.relists >= c.maxRelistsPerOrder) continue;
+                    if (now - o.phaseAt < c.outbidMinAgeSec * 1000L) continue;
+                    if (sn.fetchedAt() < o.phaseAt + 60_000L) continue; // book must already contain our order
+                    if (isOutbid(o, sn, c, mc)) { o.outbid = true; return cancelTask(o); }
+                }
+            }
+        }
         for (Order o : orders) {
             if (o.phase == Phase.BUY_PLACED && now - o.phaseAt > c.buyTimeoutMin * 60_000L) return cancelTask(o);
             if (o.phase == Phase.SELL_PLACED && now - o.phaseAt > c.sellTimeoutMin * 60_000L) return cancelTask(o);
@@ -260,10 +280,32 @@ public final class FlipEngine {
             for (Order o : orders) exclude.add(o.id);
             idCooldown.entrySet().removeIf(e -> e.getValue() < now);
             exclude.addAll(idCooldown.keySet());
+            for (String rid : new ArrayList<>(relistCounts.keySet())) {
+                boolean open = false;
+                for (Order oo : orders) if (oo.id.equals(rid)) open = true;
+                if (open) continue;
+                Candidate rc = analyzer.pickOne(snap, c, rid, this::nameOf, McCompat.freeInventorySlots(mc));
+                if (rc == null) { relistCounts.remove(rid); continue; }
+                return buyTask(rc);
+            }
             List<Candidate> picks = analyzer.pick(snap, c, exclude, this::nameOf, McCompat.freeInventorySlots(mc), 1);
             if (!picks.isEmpty()) return buyTask(picks.get(0));
         }
         return null;
+    }
+
+    /** Someone else now sits ahead of us in the book AND re-listing at the new price is still worthwhile. */
+    private boolean isOutbid(Order o, Snapshot sn, Config c, Minecraft mc) {
+        Product p = sn.products().get(o.id);
+        if (p == null) return false;
+        if (o.phase == Phase.BUY_PLACED) {
+            if (p.bid.isEmpty() || p.bid.get(0).price() <= o.buyPrice + 0.05) return false;
+            return analyzer.pickOne(sn, c, o.id, this::nameOf, McCompat.freeInventorySlots(mc)) != null;
+        }
+        if (p.ask.isEmpty() || p.ask.get(0).price() >= o.sellPrice - 0.05) return false;
+        double fresh = MarketAnalyzer.round1(p.ask.get(0).price() - c.undercut);
+        double floor = MarketAnalyzer.round1(o.buyPrice / (1 - c.taxPct / 100.0) + 0.1);
+        return fresh >= floor; // never chase the price below break-even
     }
 
     private String nameOf(String id) {
@@ -285,14 +327,17 @@ public final class FlipEngine {
         t.steps.add(new SignStep("amount", () -> Integer.toString(cd.size())));
         t.steps.add(new ClickStep("custom price", null, (n, l) -> has(n, c.lblCustomPrice), Missing.FAIL));
         t.steps.add(new SignStep("price", () -> price(cd.buyPrice())));
-        t.steps.add(new ClickStep("confirm", null, (n, l) -> has(n, c.lblConfirm), Missing.SKIP));
+        t.steps.add(new ClickStep("confirm", null, (n, l) -> has(n, CONFIRM_BUY), Missing.SKIP));
         t.steps.add(new ChatStep("order confirmation", Pattern.compile("(?i)buy order setup"), 7000));
         t.onSuccess = tk -> {
-            orders.add(new Order(cd.id(), cd.name(), cd.size(), cd.buyPrice(), cd.sellPrice()));
+            Order no = new Order(cd.id(), cd.name(), cd.size(), cd.buyPrice(), cd.sellPrice());
+            no.relists = relistCounts.getOrDefault(cd.id(), 0);
+            relistCounts.remove(cd.id());
+            orders.add(no);
             McCompat.msg(Minecraft.getInstance(), "§b[BzFlip] §7Buy " + cd.size() + "x " + cd.name() + " @ " + price(cd.buyPrice())
                     + " §8(margin " + String.format(Locale.ROOT, "%.1f", cd.marginPct()) + "%, ~" + fmt(cd.profitPerHour()) + "/h)", false);
         };
-        t.onFail = lbl -> idCooldown.put(cd.id(), System.currentTimeMillis() + 15 * 60_000L);
+        t.onFail = lbl -> { relistCounts.remove(cd.id()); idCooldown.put(cd.id(), System.currentTimeMillis() + 15 * 60_000L); };
         return t;
     }
 
@@ -312,7 +357,7 @@ public final class FlipEngine {
         t.steps.add(new ClickStep("create sell offer", null, (n, l) -> has(n, c.lblCreateSell), Missing.FAIL));
         t.steps.add(new ClickStep("custom price", null, (n, l) -> has(n, c.lblCustomPrice), Missing.FAIL));
         t.steps.add(new SignStep("price", () -> price(sellPrice)));
-        t.steps.add(new ClickStep("confirm", null, (n, l) -> has(n, c.lblConfirm), Missing.SKIP));
+        t.steps.add(new ClickStep("confirm", null, (n, l) -> has(n, CONFIRM_SELL), Missing.SKIP));
         t.steps.add(new ChatStep("offer confirmation", Pattern.compile("(?i)sell offer setup"), 7000));
         t.onSuccess = tk -> { o.sellPrice = sellPrice; o.set(Phase.SELL_PLACED); };
         t.onFail = lbl -> { o.phaseAt = System.currentTimeMillis() - 1; };
@@ -353,26 +398,39 @@ public final class FlipEngine {
     }
 
     private Task cancelTask(Order o) {
-        Config c = Config.get();
         boolean buy = o.phase == Phase.BUY_PLACED;
+        boolean outbid = o.outbid;
         String kind = buy ? "buy" : "sell";
-        Task t = new Task("cancel " + o.name);
+        Task t = new Task((outbid ? "relist " : "cancel ") + o.name);
+        Config c = Config.get();
         t.steps.add(new CmdStep("open bazaar", "bz"));
         t.steps.add(new ClickStep("manage orders", null, (n, l) -> has(n, c.lblManageOrders), Missing.FAIL));
         t.steps.add(new ClickStep("cancel order", null, (n, l) ->
                 n.contains(norm(o.name)) && n.contains(kind) && l.contains("cancel"), Missing.END));
         t.steps.add(new WaitStep("cancel settle", 800));
         t.onSuccess = tk -> {
+            Minecraft mc = Minecraft.getInstance();
+            o.outbid = false;
             if (tk.noMatch) { o.set(buy ? Phase.BUY_PLACED : Phase.SELL_PLACED); o.lastCheckAt = 0; return; }
             if (buy) {
-                orders.remove(o);
-                idCooldown.put(o.id, System.currentTimeMillis() + 20 * 60_000L);
-                McCompat.msg(Minecraft.getInstance(), "§b[BzFlip] §7Cancelled stale buy order for " + o.name + ".", false);
+                int held = Math.min(o.amount, McCompat.countItem(mc, o.name));
+                if (outbid) relistCounts.put(o.id, o.relists + 1);
+                else idCooldown.put(o.id, System.currentTimeMillis() + 20 * 60_000L);
+                if (held > 0) {
+                    o.amount = held;      // partly filled: keep and sell what we got
+                    o.set(Phase.HELD);
+                } else {
+                    orders.remove(o);
+                }
+                McCompat.msg(mc, "§b[BzFlip] §7" + (outbid ? "Outbid on " : "Cancelled stale buy order for ") + o.name
+                        + (outbid ? " - relisting at the new price." : "."), false);
             } else {
-                o.set(Phase.HELD); // items are back in the inventory -> relist at a fresh price
+                o.relists++;
+                o.set(Phase.HELD);        // items are back in the inventory -> relist at a fresh price
+                McCompat.msg(mc, "§b[BzFlip] §7" + (outbid ? "Undercut on " + o.name + " - relisting." : "Relisting stale sell offer for " + o.name + "."), false);
             }
         };
-        t.onFail = lbl -> {};
+        t.onFail = lbl -> { o.outbid = false; };
         return t;
     }
 

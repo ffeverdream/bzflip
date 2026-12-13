@@ -73,6 +73,15 @@ public final class MarketAnalyzer {
         return out.size() > limit ? new ArrayList<>(out.subList(0, limit)) : out;
     }
 
+    /** Fresh evaluation of one specific product (used for relisting). null = not worth (re)buying right now. */
+    public synchronized Candidate pickOne(Snapshot s, Config c, String id, Function<String, String> nameOf, int freeInvSlots) {
+        Product p = s.products().get(id);
+        String name = nameOf.apply(id);
+        if (p == null || name == null || blocked(id, c)) return null;
+        if (manipulationReason(p, c, s.fetchedAt()) != null) return null;
+        return evaluate(p, name, c, freeInvSlots);
+    }
+
     private static boolean blocked(String id, Config c) {
         if (!c.whitelist.isEmpty() && !c.whitelist.contains(id)) return true;
         if (c.blacklist.contains(id)) return true;

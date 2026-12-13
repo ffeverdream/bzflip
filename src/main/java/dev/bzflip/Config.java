@@ -43,6 +43,10 @@ public final class Config {
     public int buyTimeoutMin = 12;
     public int sellTimeoutMin = 25;
     public boolean pollClaims = true;
+    /** cancel + relist orders another player has outbid */
+    public boolean outbidRelist = true;
+    public int outbidMinAgeSec = 90;
+    public int maxRelistsPerOrder = 8;
 
     // ---- session ----
     public int sessionMinutes = 150;
@@ -63,7 +67,6 @@ public final class Config {
     public String lblCreateSell = "Create Sell Offer";
     public String lblCustomAmount = "Custom Amount";
     public String lblCustomPrice = "Custom Price";
-    public String lblConfirm = "Confirm";
     public String lblManageOrders = "Manage Orders";
 
     public static void load() {
@@ -109,6 +112,8 @@ public final class Config {
         baseDelayMs = clamp(baseDelayMs, 250, 5000);
         jitterPct = clamp(jitterPct, 0, 100);
         minCommandGapMs = clamp(minCommandGapMs, 1500, 30000);
+        outbidMinAgeSec = clamp(outbidMinAgeSec, 30, 3600);
+        maxRelistsPerOrder = clamp(maxRelistsPerOrder, 0, 50);
         buyTimeoutMin = clamp(buyTimeoutMin, 1, 240);
         sellTimeoutMin = clamp(sellTimeoutMin, 1, 600);
         sessionMinutes = clamp(sessionMinutes, 0, 1440);
