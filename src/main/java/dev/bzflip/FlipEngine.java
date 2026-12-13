@@ -70,6 +70,7 @@ public final class FlipEngine {
 
     static final String CONFIRM_BUY = "Buy Order";
     static final String CONFIRM_SELL = "Sell Offer";
+    static final String CANCEL_ORDER = "Cancel Order";
     private record ChatLine(long t, String text) {}
     private final Deque<ChatLine> chatLines = new ArrayDeque<>();
 
@@ -373,7 +374,7 @@ public final class FlipEngine {
         t.steps.add(new CmdStep("open bazaar", "bz"));
         t.steps.add(new ClickStep("manage orders", null, (n, l) -> has(n, c.lblManageOrders), Missing.FAIL));
         t.steps.add(new ClickStep("claim order", null, (n, l) ->
-                n.contains(norm(o.name)) && n.contains(kind) && l.contains("claim")
+                n.equals(kind + " " + norm(o.name)) && l.contains("claim")
                         && (!pollOnly || l.contains("100%") || l.contains("filled!")), pollOnly ? Missing.END : Missing.END));
         t.steps.add(new WaitStep("claim settle", 700));
         t.onSuccess = tk -> {
@@ -405,8 +406,9 @@ public final class FlipEngine {
         Config c = Config.get();
         t.steps.add(new CmdStep("open bazaar", "bz"));
         t.steps.add(new ClickStep("manage orders", null, (n, l) -> has(n, c.lblManageOrders), Missing.FAIL));
-        t.steps.add(new ClickStep("cancel order", null, (n, l) ->
-                n.contains(norm(o.name)) && n.contains(kind) && l.contains("cancel"), Missing.END));
+        // orders are listed as "BUY <item>" / "SELL <item>"; clicking one opens a menu with a "Cancel Order" button
+        t.steps.add(new ClickStep("open order", null, (n, l) -> n.equals(kind + " " + norm(o.name)), Missing.END));
+        t.steps.add(new ClickStep("cancel order", null, (n, l) -> has(n, CANCEL_ORDER), Missing.FAIL));
         t.steps.add(new WaitStep("cancel settle", 800));
         t.onSuccess = tk -> {
             Minecraft mc = Minecraft.getInstance();
