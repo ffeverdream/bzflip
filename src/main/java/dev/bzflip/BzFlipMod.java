@@ -63,6 +63,7 @@ public final class BzFlipMod implements ClientModInitializer {
         // While the macro drives Bazaar menus a screen is always open, so B must also work inside screens.
         ScreenEvents.AFTER_INIT.register((mc, screen, w, h) -> {
             ScreenKeyboardEvents.allowKeyPress(screen).register((s, keyEvent) -> {
+                if (s instanceof SettingsScreen ss && ss.handleKey(keyEvent.key())) return false;
                 if (toggleKey.matches(keyEvent) && ENGINE.isRunning()) {
                     ENGINE.stop(mc, "stopped with hotkey");
                     return false; // swallow the key press
