@@ -24,6 +24,7 @@ public final class SettingsScreen extends Screen {
     private final List<AbstractWidget> scrollWidgets = new ArrayList<>();
     private final List<Integer> baseY = new ArrayList<>();
     private int scroll, maxScroll, viewTop, viewBottom;
+    private double scrollAcc;
 
     public SettingsScreen(Screen parent) {
         super(Component.literal("BzFlip Settings"));
@@ -34,8 +35,9 @@ public final class SettingsScreen extends Screen {
     protected void init() {
         Config c = Config.get();
         int rowW = BTN * 4 + LABEL_W;
-        int left = this.width / 2 - rowW - 6;
-        int right = this.width / 2 + 6;
+        boolean narrow = this.width < rowW * 2 + 24;          // not enough room for two columns -> stack them
+        int left = narrow ? (this.width - rowW) / 2 : this.width / 2 - rowW - 6;
+        int right = narrow ? left : this.width / 2 + 6;
         int top = 34;
         scrollWidgets.clear();
         baseY.clear();
@@ -52,7 +54,7 @@ public final class SettingsScreen extends Screen {
         num(left, y, "Manip. strictness", () -> c.manipulationSensitivity, v -> c.manipulationSensitivity = (int) v, 1, 1, 1, 5, "%.0f"); y += ROW;
         num(left, y, "Bazaar tax %", () -> c.taxPct, v -> c.taxPct = v, 0.125, 0.5, 0, 5, "%.3f");
 
-        y = top;
+        y = narrow ? y + ROW : top;
         num(right, y, "Action delay ms", () -> c.baseDelayMs, v -> c.baseDelayMs = (int) v, 50, 250, 250, 5000, "%.0f"); y += ROW;
         num(right, y, "Delay jitter %", () -> c.jitterPct, v -> c.jitterPct = (int) v, 5, 20, 0, 100, "%.0f"); y += ROW;
         num(right, y, "Buy timeout min", () -> c.buyTimeoutMin, v -> c.buyTimeoutMin = (int) v, 1, 5, 1, 240, "%.0f"); y += ROW;
@@ -62,15 +64,18 @@ public final class SettingsScreen extends Screen {
         num(right, y, "Break length min", () -> c.breakLengthMin, v -> c.breakLengthMin = (int) v, 1, 5, 1, 60, "%.0f"); y += ROW;
         num(right, y, "Warm-up sec", () -> c.warmupSeconds, v -> c.warmupSeconds = (int) v, 30, 120, 0, 3600, "%.0f");
 
-        int by = top + ROW * 8 + 4;
+        int by = (narrow ? y + ROW : top + ROW * 8) + 4;
         int bw = rowW;
         toggle(left, by, bw, "Stop if I leave SkyBlock", () -> c.stopOnLeaveSkyblock, v -> c.stopOnLeaveSkyblock = v);
+        if (narrow) by += ROW;
         toggle(right, by, bw, "Stop on suspicious chat", () -> c.stopOnSuspiciousChat, v -> c.stopOnSuspiciousChat = v);
         by += ROW;
         toggle(left, by, bw, "Check orders by polling", () -> c.pollClaims, v -> c.pollClaims = v);
+        if (narrow) by += ROW;
         toggle(right, by, bw, "Relist outbid orders", () -> c.outbidRelist, v -> c.outbidRelist = v);
         by += ROW;
         toggle(left, by, bw, "Size orders from purse", () -> c.sizeFromPurse, v -> c.sizeFromPurse = v);
+        if (narrow) by += ROW;
         toggle(right, by, bw, "Show profit HUD", () -> c.showHud, v -> c.showHud = v);
         by += ROW;
         num(left, by, "Purse use %", () -> c.purseUsePct, v -> c.purseUsePct = (int) v, 5, 20, 5, 95, "%.0f");
@@ -84,12 +89,10 @@ public final class SettingsScreen extends Screen {
 
         addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose())
                 .bounds(this.width / 2 - 60, this.height - 28, 120, 20).build());
-        if (maxScroll > 0) {
-            addRenderableWidget(Button.builder(Component.literal("^"), b -> scrollBy(-ROW * 3))
-                    .bounds(this.width / 2 + 66, this.height - 28, 20, 20).build());
-            addRenderableWidget(Button.builder(Component.literal("v"), b -> scrollBy(ROW * 3))
-                    .bounds(this.width / 2 + 90, this.height - 28, 20, 20).build());
-        }
+        addRenderableWidget(Button.builder(Component.literal("^"), b -> scrollBy(-ROW * 3))
+                .bounds(this.width / 2 + 66, this.height - 28, 20, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("v"), b -> scrollBy(ROW * 3))
+                .bounds(this.width / 2 + 90, this.height - 28, 20, 20).build());
         applyScroll();
     }
 
@@ -115,10 +118,31 @@ public final class SettingsScreen extends Screen {
         }
     }
 
+    /** Mouse wheel AND laptop trackpads: trackpads send many tiny fractional steps, so they are accumulated. */
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (maxScroll <= 0) return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
-        scrollBy((int) Math.round(-scrollY * ROW));
+        double d = scrollY != 0 ? scrollY : scrollX;   // some trackpads report sideways swipes
+        scrollAcc += -d * ROW;
+        int whole = (int) scrollAcc;
+        if (whole != 0) {
+            scrollAcc -= whole;
+            scrollBy(whole);
+        }
+        return true;
+    }
+
+    /** Keyboard scrolling: Up/Down, Page Up/Down, Home/End (called from BzFlipMod's key hook). */
+    boolean handleKey(int key) {
+        boolean typing = this.getFocused() instanceof EditBox;
+        switch (key) {
+            case 265 -> scrollBy(-ROW);                       // up
+            case 264 -> scrollBy(ROW);                        // down
+            case 266 -> scrollBy(-(viewBottom - viewTop));    // page up
+            case 267 -> scrollBy(viewBottom - viewTop);       // page down
+            case 268 -> { if (typing) return false; scrollBy(-maxScroll); }   // home
+            case 269 -> { if (typing) return false; scrollBy(maxScroll); }    // end
+            default -> { return false; }
+        }
         return true;
     }
 
