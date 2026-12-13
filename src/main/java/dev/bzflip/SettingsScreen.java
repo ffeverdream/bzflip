@@ -71,7 +71,6 @@ public final class SettingsScreen extends Screen {
         addRenderableWidget(new StringWidget(x, y, lw, 20, Component.literal("Coins per flip:"), this.font));
         EditBox box = new EditBox(this.font, x + lw + 2, y, BTN * 4 + LABEL_W - lw - 2, 20, Component.literal("Coins per flip"));
         box.setMaxLength(18);
-        box.setFilter(s -> s.matches("[0-9.,kKmMbB]*"));
         box.setValue(String.format(Locale.ROOT, "%.0f", c.maxCoinsPerOrder));
         box.setResponder(s -> {
             double v = parseCoins(s);
