@@ -47,6 +47,16 @@ public final class Config {
     public boolean outbidRelist = true;
     public int outbidMinAgeSec = 90;
     public int maxRelistsPerOrder = 8;
+    /** failed attempts on one order before the mod stops retrying blindly and checks Manage Orders + inventory */
+    public int retriesBeforeReconcile = 5;
+    /** consecutive failed tasks (of any kind) before the whole macro stops */
+    public int stopAfterFailures = 10;
+
+    // ---- never stop ----
+    /** Only the B key stops the macro. Problems never stop or pause it - it clears the problem and carries on. */
+    public boolean neverStop = true;
+    /** when on Hypixel but outside SkyBlock, send /play skyblock (and /lobby) to get back */
+    public boolean autoRejoin = true;
 
     // ---- sizing / learning / HUD ----
     /** spend a share of the coins in the purse (split across free flip slots) instead of a fixed amount */
@@ -120,6 +130,8 @@ public final class Config {
         jitterPct = clamp(jitterPct, 0, 100);
         minCommandGapMs = clamp(minCommandGapMs, 1500, 30000);
         purseUsePct = clamp(purseUsePct, 5, 95);
+        retriesBeforeReconcile = clamp(retriesBeforeReconcile, 2, 20);
+        stopAfterFailures = clamp(stopAfterFailures, 4, 50);
         outbidMinAgeSec = clamp(outbidMinAgeSec, 30, 3600);
         maxRelistsPerOrder = clamp(maxRelistsPerOrder, 0, 50);
         buyTimeoutMin = clamp(buyTimeoutMin, 1, 240);

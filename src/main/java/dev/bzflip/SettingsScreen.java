@@ -79,6 +79,12 @@ public final class SettingsScreen extends Screen {
         toggle(right, by, bw, "Show profit HUD", () -> c.showHud, v -> c.showHud = v);
         by += ROW;
         num(left, by, "Purse use %", () -> c.purseUsePct, v -> c.purseUsePct = (int) v, 5, 20, 5, 95, "%.0f");
+        by += ROW;
+        toggle(left, by, bw, "Never stop (auto-recover)", () -> c.neverStop, v -> c.neverStop = v);
+        if (narrow) by += ROW;
+        toggle(right, by, bw, "Auto-rejoin SkyBlock", () -> c.autoRejoin, v -> c.autoRejoin = v);
+        by += ROW;
+        num(left, by, "Retries, then re-check", () -> c.retriesBeforeReconcile, v -> c.retriesBeforeReconcile = (int) v, 1, 2, 2, 20, "%.0f");
 
         // footer is pinned to the bottom of the screen, the rest scrolls in between
         int contentBottom = by + 20;

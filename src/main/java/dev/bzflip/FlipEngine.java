@@ -44,6 +44,10 @@ public final class FlipEngine {
         boolean needsVerify;
         int sellFails;
         long retryAt;
+        int failures;                 // consecutive failed tasks for this order
+        boolean needsReconcile;
+        int reconciles, reconcileFails;
+        long lastReconcileAt;
         double sellPrice;
         Phase phase = Phase.BUY_PLACED;
         long phaseAt = System.currentTimeMillis();
@@ -52,7 +56,7 @@ public final class FlipEngine {
         Order(String id, String name, int amount, double buyPrice, double sellPrice) {
             this.id = id; this.name = name; this.amount = amount; this.buyPrice = buyPrice; this.sellPrice = sellPrice;
         }
-        void set(Phase p) { phase = p; phaseAt = System.currentTimeMillis(); }
+        void set(Phase p) { phase = p; phaseAt = System.currentTimeMillis(); failures = 0; }
     }
 
     private static final Pattern FILLED = Pattern.compile(
@@ -88,6 +92,9 @@ public final class FlipEngine {
     private long nextActionAt, lastCommandAt, pausedUntil, nextBreakAt, sessionEndsAt, startedAt, lowFundsUntil, lastStatusAt;
     private int failStreak, lastClickedContainer = -1, completedFlips;
     private double estProfit;
+    private boolean wasAway;
+    private long awayAt, lastRejoinAt;
+    private int rejoinTries, recoveries;
 
     public boolean isRunning() { return running; }
     public SessionStats session() { return session; }
@@ -109,6 +116,10 @@ public final class FlipEngine {
         sessionEndsAt = c.sessionMinutes > 0 ? now + Humanizer.around(c.sessionMinutes * 60_000L, 0.10) : Long.MAX_VALUE;
         nextBreakAt = c.breakEveryMin > 0 ? now + Humanizer.around(c.breakEveryMin * 60_000L, 0.25) : Long.MAX_VALUE;
         pausedUntil = 0;
+        wasAway = false;
+        recoveries = 0;
+        rejoinTries = 0;
+        session.clearNote();
         McCompat.msg(mc, "§b[BzFlip] §aStarted. §7(press B to stop)", false);
         if (!analyzer.warmedUp(now, c.warmupSeconds)) {
             McCompat.msg(mc, "§b[BzFlip] §7Collecting market history first (" + c.warmupSeconds + "s warm-up).", false);
@@ -118,6 +129,8 @@ public final class FlipEngine {
     public void stop(Minecraft mc, String why) {
         if (!running) return;
         running = false;
+        wasAway = false;
+        session.clearNote();
         session.stop(System.currentTimeMillis());
         current = null;
         if (mc != null && mc.player != null) {
@@ -128,6 +141,7 @@ public final class FlipEngine {
     }
 
     public void onDisconnect() {
+        if (running && Config.get().neverStop) { current = null; return; } // stay armed, tick() waits for SkyBlock
         if (running) session.stop(System.currentTimeMillis());
         running = false;
         current = null;
@@ -165,7 +179,7 @@ public final class FlipEngine {
         if (!running) return;
         Config c = Config.get();
         String low = text.toLowerCase(Locale.ROOT);
-        if (c.stopOnSuspiciousChat && !low.startsWith("[bazaar]")) {
+        if (c.stopOnSuspiciousChat && !c.neverStop && now >= pausedUntil && !low.startsWith("[bazaar]")) {
             for (String k : c.stopKeywords) {
                 if (!k.isBlank() && low.contains(k.toLowerCase(Locale.ROOT))) { stop(mc, "chat keyword '" + k + "'"); return; }
             }
@@ -200,15 +214,46 @@ public final class FlipEngine {
         if (!running) return;
         Config c = Config.get();
 
-        if (!McCompat.inWorld(mc)) { running = false; current = null; return; }
-        if (!McCompat.onHypixel(mc)) { stop(mc, "left Hypixel"); return; }
-        if (c.stopOnLeaveSkyblock && !McCompat.inSkyblock(mc)) { stop(mc, "not in SkyBlock"); return; }
-        if (now >= sessionEndsAt) { stop(mc, "session length reached"); return; }
+        // Not connected / not on Hypixel / not in SkyBlock: with "never stop" the macro just waits (and tries to get back).
+        boolean away = !McCompat.inWorld(mc) || !McCompat.onHypixel(mc)
+                || (c.stopOnLeaveSkyblock && !McCompat.inSkyblock(mc));
+        if (away) {
+            if (!c.neverStop) {
+                if (!McCompat.inWorld(mc)) { running = false; current = null; return; }
+                stop(mc, McCompat.onHypixel(mc) ? "not in SkyBlock" : "left Hypixel");
+                return;
+            }
+            if (!wasAway) {
+                wasAway = true;
+                awayAt = now;
+                current = null;
+                lastClickedContainer = -1;
+                session.setNote("waiting for SkyBlock", Long.MAX_VALUE);
+                if (McCompat.inWorld(mc)) {
+                    McCompat.closeScreen(mc);
+                    McCompat.msg(mc, "§b[BzFlip] §eNot in SkyBlock - waiting (the macro stays on).", false);
+                }
+            }
+            if (c.autoRejoin && McCompat.inWorld(mc) && McCompat.onHypixel(mc)) tryRejoin(mc, now);
+            return;
+        }
+        if (wasAway) {
+            wasAway = false;
+            rejoinTries = 0;
+            session.addPause(now - awayAt);
+            session.clearNote();
+            nextActionAt = now + 6000 + Humanizer.nextInt(4000);
+            for (Order o : orders) { o.retryAt = 0; o.lastCheckAt = 0; o.failures = 0; }  // re-check everything soon
+            McCompat.msg(mc, "§b[BzFlip] §aBack in SkyBlock - resuming.", false);
+            return;
+        }
+        if (!c.neverStop && now >= sessionEndsAt) { stop(mc, "session length reached"); return; }
         if (now < pausedUntil) return;
         if (current == null && now >= nextBreakAt) {
             long len = Humanizer.around(c.breakLengthMin * 60_000L, 0.3);
             pausedUntil = now + len;
             session.addPause(len);
+            session.setNote("on a break", pausedUntil);
             nextBreakAt = pausedUntil + Humanizer.around(c.breakEveryMin * 60_000L, 0.25);
             McCompat.msg(mc, "§b[BzFlip] §7Taking a " + (len / 60_000) + "m break.", false);
             return;
@@ -232,15 +277,21 @@ public final class FlipEngine {
         if (r == Res.FAIL) {
             BzFlipMod.LOGGER.warn("Task '{}' failed at step '{}'", current.name, step.label);
             Consumer<String> onFail = current.onFail;
+            Order failedOrder = current.order;
             String name = current.name, label = step.label;
             current = null;
             McCompat.closeScreen(mc);
             onFail.accept(label);
             failStreak++;
             nextActionAt = now + Humanizer.around(6000, 0.4);
-            McCompat.msg(mc, "§b[BzFlip] §e" + name + " failed at '" + label + "'.", false);
-            if (failStreak >= 4) {
-                stop(mc, "4 failures in a row - menu labels probably changed. Open the Bazaar and press K to dump the menu.");
+            String tries = "";
+            if (failedOrder != null) {
+                noteFailure(mc, failedOrder, now);
+                tries = " (try " + failedOrder.failures + "/" + c.retriesBeforeReconcile + ")";
+            }
+            McCompat.msg(mc, "§b[BzFlip] §e" + name + " failed at '" + label + "'" + tries + ".", false);
+            if (failStreak >= c.stopAfterFailures) {
+                halt(mc, failStreak + " failures in a row (a menu label may have changed - press K on the failing menu)");
             }
             return;
         }
@@ -249,11 +300,40 @@ public final class FlipEngine {
         if (current.steps.isEmpty()) finish(mc, now);
     }
 
+    /**
+     * With "never stop": no pause - clear the failure state and carry on straight away (each order waits ~20s
+     * before its next try so the same click is not hammered). Without it: stop.
+     */
+    private void halt(Minecraft mc, String why) {
+        if (!Config.get().neverStop) { stop(mc, why); return; }
+        long now = System.currentTimeMillis();
+        current = null;
+        McCompat.closeScreen(mc);
+        failStreak = 0;
+        lastClickedContainer = -1;
+        nextActionAt = now + Humanizer.around(4000, 0.3);
+        for (Order o : orders) { o.failures = 0; o.retryAt = now + Humanizer.around(20_000, 0.3); }
+        McCompat.msg(mc, "§b[BzFlip] §e" + why + " - carrying on.", false);
+    }
+
+    /** On Hypixel but outside SkyBlock (kicked to a lobby / limbo): alternate /play skyblock and /lobby until we are back. */
+    private void tryRejoin(Minecraft mc, long now) {
+        if (now - awayAt < 45_000 || now - lastRejoinAt < 90_000) return;
+        lastRejoinAt = now;
+        rejoinTries++;
+        String cmd = rejoinTries % 2 == 1 ? "play skyblock" : "lobby";
+        McCompat.sendCommand(mc, cmd);
+        lastCommandAt = now;
+        McCompat.msg(mc, "§b[BzFlip] §7Trying to get back to SkyBlock (/" + cmd + ").", false);
+    }
+
     private void finish(Minecraft mc, long now) {
         Task t = current;
         current = null;
         McCompat.closeScreen(mc);
         failStreak = 0;
+        recoveries = 0;
+        if (t.order != null) t.order.failures = 0;
         t.onSuccess.accept(t);
         nextActionAt = now + Humanizer.actionDelay(Config.get()) + 600;
     }
@@ -262,10 +342,11 @@ public final class FlipEngine {
 
     private Task pickTask(Minecraft mc, long now) {
         Config c = Config.get();
-        for (Order o : orders) if (o.phase == Phase.SELL_FILLED) return claimTask(o, false);
-        for (Order o : orders) if (o.phase == Phase.BUY_FILLED) return claimTask(o, false);
+        for (Order o : orders) if (o.needsReconcile && now >= o.retryAt) return reconcileTask(o);
+        for (Order o : orders) if (o.phase == Phase.SELL_FILLED && now >= o.retryAt) return claimTask(o, false);
+        for (Order o : orders) if (o.phase == Phase.BUY_FILLED && now >= o.retryAt) return claimTask(o, false);
         for (Order o : orders) {
-            if (o.phase != Phase.HELD || now < o.retryAt) continue;
+            if (o.phase != Phase.HELD || now < o.retryAt || o.needsReconcile) continue;
             return o.needsVerify ? verifyTask(o) : sellTask(o);
         }
         if (c.outbidRelist) {
@@ -273,6 +354,7 @@ public final class FlipEngine {
             if (sn != null && now - sn.fetchedAt() < 150_000) {
                 for (Order o : orders) {
                     if (o.phase != Phase.BUY_PLACED && o.phase != Phase.SELL_PLACED) continue;
+                    if (now < o.retryAt || o.needsReconcile) continue;
                     if (o.relists >= c.maxRelistsPerOrder) continue;
                     if (now - o.phaseAt < c.outbidMinAgeSec * 1000L) continue;
                     if (sn.fetchedAt() < o.phaseAt + 60_000L) continue; // book must already contain our order
@@ -281,12 +363,13 @@ public final class FlipEngine {
             }
         }
         for (Order o : orders) {
+            if (now < o.retryAt || o.needsReconcile) continue;
             if (o.phase == Phase.BUY_PLACED && now - o.phaseAt > c.buyTimeoutMin * 60_000L) return cancelTask(o);
             if (o.phase == Phase.SELL_PLACED && now - o.phaseAt > c.sellTimeoutMin * 60_000L) return cancelTask(o);
         }
         if (c.pollClaims) {
             for (Order o : orders) {
-                if ((o.phase == Phase.BUY_PLACED || o.phase == Phase.SELL_PLACED) && now - o.lastCheckAt > Humanizer.around(6 * 60_000L, 0.3)) {
+                if ((o.phase == Phase.BUY_PLACED || o.phase == Phase.SELL_PLACED) && now >= o.retryAt && now - o.lastCheckAt > Humanizer.around(6 * 60_000L, 0.3)) {
                     o.lastCheckAt = now;
                     return claimTask(o, true);
                 }
@@ -387,6 +470,7 @@ public final class FlipEngine {
         }
         final double sellPrice = sell;
         Task t = new Task("sell " + o.name);
+        t.order = o;
         t.steps.add(new CmdStep("search", "bz " + o.name));
         t.steps.add(new ClickStep("pick item", "bazaar", (n, l) -> n.equals(norm(o.name)), Missing.FAIL));
         t.steps.add(new ClickStep("create sell offer", null, (n, l) -> has(n, c.lblCreateSell), Missing.FAIL));
@@ -405,6 +489,7 @@ public final class FlipEngine {
         boolean buy = o.phase == Phase.BUY_PLACED || o.phase == Phase.BUY_FILLED;
         String kind = buy ? "buy" : "sell";
         Task t = new Task((pollOnly ? "check " : "claim ") + o.name);
+        t.order = o;
         t.steps.add(new CmdStep("open bazaar", "bz"));
         t.steps.add(new ClickStep("manage orders", null, (n, l) -> has(n, c.lblManageOrders), Missing.FAIL));
         t.steps.add(new ClickStep("claim order", null, (n, l) ->
@@ -436,7 +521,7 @@ public final class FlipEngine {
         return t;
     }
 
-    /** Opens Manage Orders (no clicking) and checks whether a "SELL <item>" order already exists. */
+    /** Quick check right after a failed sell: is the offer actually already listed? (not counted as a failure itself) */
     private Task verifyTask(Order o) {
         Config c = Config.get();
         Task t = new Task("check listing of " + o.name);
@@ -444,26 +529,82 @@ public final class FlipEngine {
         t.steps.add(new ClickStep("manage orders", null, (n, l) -> has(n, c.lblManageOrders), Missing.FAIL));
         t.steps.add(new FindStep("find sell offer", (n, l) -> n.equals("sell " + norm(o.name))));
         t.onSuccess = tk -> {
-            Minecraft mc = Minecraft.getInstance();
             o.needsVerify = false;
             if (tk.found) {
                 o.set(Phase.SELL_PLACED);
-                o.sellFails = 0;
-                McCompat.msg(mc, "§b[BzFlip] §7" + o.name + " was already listed - tracking it again.", false);
-            } else {
-                registerSellFailure(mc, o);
+                McCompat.msg(Minecraft.getInstance(), "§b[BzFlip] §7" + o.name + " was already listed - tracking it again.", false);
             }
         };
-        t.onFail = lbl -> { o.needsVerify = false; registerSellFailure(Minecraft.getInstance(), o); };
+        t.onFail = lbl -> o.needsVerify = false;
         return t;
     }
 
-    private void registerSellFailure(Minecraft mc, Order o) {
-        o.sellFails++;
-        o.retryAt = System.currentTimeMillis() + 15_000L * o.sellFails;
-        if (o.sellFails >= 3) {
-            stop(mc, "could not list " + o.name + " after 3 tries - press K on the failing menu and send me the dump.");
+    /** Called when a task for an order fails: back off, and after a few tries switch to re-checking reality. */
+    private void noteFailure(Minecraft mc, Order o, long now) {
+        Config c = Config.get();
+        o.failures++;
+        o.retryAt = now + Humanizer.around(8_000L * Math.min(o.failures, 4), 0.3);
+        if (o.failures >= c.retriesBeforeReconcile && !o.needsReconcile) {
+            o.needsReconcile = true;
+            McCompat.msg(mc, "§b[BzFlip] §e" + o.name + " keeps failing - checking Manage Orders and your inventory.", false);
         }
+    }
+
+    /**
+     * After repeated failures: look in Manage Orders and in the inventory to find where the order really is.
+     *   listed as SELL in Manage Orders -> track it as a placed sell offer
+     *   listed as BUY in Manage Orders  -> track it as a placed buy order
+     *   not listed, items in inventory  -> list them again from the inventory
+     *   not listed, no items            -> it is gone (sold and claimed, or cancelled): forget it
+     */
+    private Task reconcileTask(Order o) {
+        Config c = Config.get();
+        Task t = new Task("re-check " + o.name);
+        t.steps.add(new CmdStep("open bazaar", "bz"));
+        t.steps.add(new ClickStep("manage orders", null, (n, l) -> has(n, c.lblManageOrders), Missing.FAIL));
+        t.steps.add(new ScanStep("scan orders", (n, l) -> n.equals("buy " + norm(o.name)), (n, l) -> n.equals("sell " + norm(o.name))));
+        t.onSuccess = tk -> {
+            Minecraft mc = Minecraft.getInstance();
+            long now = System.currentTimeMillis();
+            o.needsReconcile = false;
+            o.needsVerify = false;
+            o.outbid = false;
+            o.reconcileFails = 0;
+            int inv = McCompat.countItem(mc, o.name);
+            if (tk.foundSell) {
+                o.set(Phase.SELL_PLACED);
+                o.lastCheckAt = 0;
+                McCompat.msg(mc, "§b[BzFlip] §7" + o.name + " is listed as a sell offer - tracking it again.", false);
+            } else if (tk.foundBuy) {
+                o.set(Phase.BUY_PLACED);
+                o.lastCheckAt = 0;
+                McCompat.msg(mc, "§b[BzFlip] §7" + o.name + " is an open buy order - tracking it again.", false);
+            } else if (inv > 0) {
+                o.amount = inv;
+                o.sellFails = 0;
+                o.set(Phase.HELD);
+                McCompat.msg(mc, "§b[BzFlip] §7" + o.name + " is not in Manage Orders but " + inv + " are in your inventory - listing them from there.", false);
+            } else {
+                orders.remove(o);
+                McCompat.msg(mc, "§b[BzFlip] §7" + o.name + " is not in Manage Orders or your inventory - dropping it.", false);
+            }
+            // the same order needing a re-check again and again means a menu label is wrong, not bad luck
+            if (now - o.lastReconcileAt < 20 * 60_000L) o.reconciles++; else o.reconciles = 1;
+            o.lastReconcileAt = now;
+            if (o.reconciles >= 3 && orders.contains(o)) {
+                o.reconciles = 0;
+                halt(mc, o.name + " needed a re-check 3 times in 20 minutes (a menu label may be wrong - press K on the failing menu)");
+            }
+        };
+        t.onFail = lbl -> {
+            o.reconcileFails++;
+            o.retryAt = System.currentTimeMillis() + 20_000L;
+            if (o.reconcileFails >= 3) {
+                o.reconcileFails = 0;
+                halt(Minecraft.getInstance(), "could not open Manage Orders to re-check " + o.name);
+            }
+        };
+        return t;
     }
 
     private Task cancelTask(Order o) {
@@ -471,6 +612,7 @@ public final class FlipEngine {
         boolean outbid = o.outbid;
         String kind = buy ? "buy" : "sell";
         Task t = new Task((outbid ? "relist " : "cancel ") + o.name);
+        t.order = o;
         Config c = Config.get();
         t.steps.add(new CmdStep("open bazaar", "bz"));
         t.steps.add(new ClickStep("manage orders", null, (n, l) -> has(n, c.lblManageOrders), Missing.FAIL));
@@ -513,6 +655,8 @@ public final class FlipEngine {
         Consumer<String> onFail = s -> {};
         boolean noMatch;
         boolean found;
+        boolean foundBuy, foundSell;
+        Order order;                  // the order this task works on (failures are counted against it)
         final long createdAt = System.currentTimeMillis();
         Task(String name) { this.name = name; }
     }
@@ -596,6 +740,34 @@ public final class FlipEngine {
                 if (match.test(McCompat.itemName(st).toLowerCase(Locale.ROOT), "")) { current.found = true; return Res.DONE; }
             }
             return Res.WAIT;
+        }
+    }
+
+    /** Reads the open menu (no clicking) and records whether a matching BUY and/or SELL order is present. */
+    final class ScanStep extends Step {
+        final BiPredicate<String, String> buyMatch, sellMatch;
+        long seenAt = -1;
+        ScanStep(String label, BiPredicate<String, String> buyMatch, BiPredicate<String, String> sellMatch) {
+            super(label, 10_000);
+            this.buyMatch = buyMatch; this.sellMatch = sellMatch;
+        }
+        // no onTimeout override: if the orders menu never showed up we must FAIL, not conclude "not there"
+        Res tick(Minecraft mc, long now) {
+            AbstractContainerScreen<?> cs = McCompat.container(mc);
+            if (cs == null || cs.getMenu().containerId == lastClickedContainer) return Res.WAIT;
+            if (seenAt < 0) { seenAt = now; return Res.WAIT; }
+            if (now - seenAt < 900) return Res.WAIT;
+            boolean b = false, sl = false;
+            for (Slot slot : McCompat.topSlots(cs)) {
+                ItemStack st = slot.getItem();
+                if (st.isEmpty()) continue;
+                String name = McCompat.itemName(st).toLowerCase(Locale.ROOT);
+                if (buyMatch.test(name, "")) b = true;
+                if (sellMatch.test(name, "")) sl = true;
+            }
+            if (b || sl) { current.foundBuy = b; current.foundSell = sl; return Res.DONE; }
+            // nothing yet: give a slow menu a few seconds before concluding the order really is absent
+            return now - seenAt >= 3000 ? Res.DONE : Res.WAIT;
         }
     }
 
