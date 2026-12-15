@@ -10,6 +10,8 @@ public final class SessionStats {
     private long startMs, endMs, pausedMs;
     private int flips;
     private double profit;
+    private String note;
+    private long noteUntil;
 
     public synchronized void start(long now) {
         everStarted = true;
@@ -25,6 +27,16 @@ public final class SessionStats {
         if (!running) return;
         running = false;
         endMs = now;
+    }
+
+    /** Short status shown in the HUD header instead of "running" (e.g. "paused 5m"). */
+    public synchronized void setNote(String text, long untilMs) {
+        note = text;
+        noteUntil = untilMs;
+    }
+
+    public synchronized void clearNote() {
+        note = null;
     }
 
     public synchronized void addPause(long ms) {
@@ -50,7 +62,8 @@ public final class SessionStats {
         double hours = active / 3_600_000.0;
         boolean enough = active >= 300_000; // rates are noise in the first 5 minutes
         List<String> out = new ArrayList<>();
-        out.add("§bBzFlip §7" + (running ? "(running)" : "(stopped)"));
+        String state = !running ? "stopped" : (note != null && now < noteUntil ? note : "running");
+        out.add("§bBzFlip §7(" + state + ")");
         out.add("§fProfit: §a" + FlipEngine.fmt(profit));
         out.add("§fProfit/hr: §a" + (enough ? FlipEngine.fmt(profit / hours) : "§7..."));
         out.add("§fFlips: §e" + flips + (enough ? " §7(" + String.format(Locale.ROOT, "%.1f", flips / hours) + "/hr)" : ""));
